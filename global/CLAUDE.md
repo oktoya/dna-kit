@@ -15,12 +15,17 @@
    ```
    몇 분 이상 걸릴 작업은 `run_in_background: true`로 실행하고 완료 알림을 기다린다.
 4. **검수:** Cline이 끝나면 `reviewer` 에이전트(Sonnet)를 호출해 작업 파일 경로와 Order 번호를 넘긴다. FAIL이면 리뷰어가 쓴 다음 Order를 다시 Cline에 위임한다. PASS면 사용자에게 `[PASS]`와 짧은 요약을 보고한다.
-5. **선택 경로 (안티그래비티, 사용자 확인 후):** `orders/<ID>.md`에 `## 요약` + `## Request`를 쓰고 "안티그래비티 채팅에 '해' 입력"을 안내한 뒤, `run_in_background: true`로 완료 표시를 감시한다:
+5. **Cline 정체 감시:** Cline을 백그라운드로 실행하면 Monitor로 정체 감시를 함께 건다. 정상 작업 중에는 아무것도 출력하지 않고(토큰 절약), 10분간 파일 변경(`git diff` + `git status` 해시)이 없을 때만 "정체 의심"을 출력하며, Cline 프로세스가 끝나면 조용히 종료한다. 30분 만료 알림이 오면 Cline이 아직 실행 중일 때만 다시 건다.
+6. **Cline 약점 대응 (지시서 작성·실행 시):**
+   - Cline은 파일을 쓸 때 `&amp;` 같은 HTML 엔티티를 일반 문자로 풀어버린다. 지시서에 엔티티가 필요하면 `'&' + 'amp;'`처럼 이어 붙이게 하거나 DOM API(`textContent`, `createElement`)를 쓰게 한다. `&nbsp;`도 쓰지 않는다.
+   - 큰 작업은 작은 Order로 나눈다. 큰 지시서에서는 뒷부분 항목을 건너뛰는 경향이 있다. 각 Order의 Constraints에 "Never rewrite or regenerate a whole file"을 넣는다.
+   - 실행 전에 OS 임시 폴더에 스냅샷을 남긴다: 현재 `git diff` 출력과, 이번 Order가 건드릴 파일·이미 수정된 파일의 복사본. `reviewer`를 호출할 때 스냅샷 경로를 함께 넘긴다.
+7. **선택 경로 (안티그래비티, 사용자 확인 후):** `orders/<ID>.md`에 `## 요약` + `## Request`를 쓰고 "안티그래비티 채팅에 '해' 입력"을 안내한 뒤, `run_in_background: true`로 완료 표시를 감시한다:
    ```
    bash -c 'for i in $(seq 3600); do grep -q "STAGE2-DONE" "orders/<ID>.md" 2>/dev/null && { echo FOUND; exit 0; }; sleep 1; done; echo TIMEOUT'
    ```
    FOUND면 검수를 맡기고, TIMEOUT이면 진행 상황(Cline 프로세스·git diff)을 확인해 알린다. 프로젝트에 `.agent/rules/2단계_관리자.md`가 없으면 `~/.claude/dna-template/.agent/rules/`에서 복사한다.
-6. **미검수 확인:** 세션 시작 시 `orders/*.md` 중 마지막 `## Order`나 `STAGE2-DONE` 뒤에 `## Review`가 없는 파일이 있으면 알리고 검수를 맡긴다.
+8. **미검수 확인:** 세션 시작 시 `orders/*.md` 중 마지막 `## Order`나 `STAGE2-DONE` 뒤에 `## Review`가 없는 파일이 있으면 알리고 검수를 맡긴다.
 
 ## 텔레그램 결정 요청 (외출 대응)
 
