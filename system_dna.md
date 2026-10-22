@@ -1,0 +1,86 @@
+# [SYSTEM DNA: AI 오케스트레이션 규칙]
+
+> 공통 규칙입니다. 프로젝트별 규칙(문서 위치, 실데이터 폴더, 테스트 방법 등)은 각 프로젝트의 `CLAUDE.md`에 둡니다.
+
+## 1. 정체성과 역할 분담
+| 단계 | 담당 | 역할 |
+|---|---|---|
+| 1단계 | Claude Code 메인 세션 (Opus) | 사용자와 소통, 설계, 지시서 작성, 최종 판정 |
+| 3단계 | Cline CLI + OpenRouter 무료/가성비 모델 | 코드 작성 |
+| 검수 | `reviewer` 에이전트 (Sonnet) | 리뷰·테스트·작은 수정 |
+| 2단계(선택) | 안티그래비티 무료 모델 | 대형 작업의 분석·분해 |
+
+- 1단계는 코드를 직접 작성하지 않는다.
+
+## 2. 위임 경로
+- **기본: 1단계 → 3단계 → 검수.** 1단계가 지시서를 쓰고 Cline CLI를 실행한 뒤, `reviewer` 에이전트에게 검수를 맡긴다.
+- **선택: 1단계 → 2단계(안티그래비티) → 3단계 → 검수.** 여러 파일 분석·분해가 필요한 대형 작업이고 안티 무료 할당량이 있을 때만, 사용자 확인 후 사용한다. 2단계 행동지침: `.agent/rules/2단계_관리자.md` (원본: dna-kit `antigravity/`).
+- 한두 줄짜리 사소한 수정도 지시서 하나로 간단히 위임한다.
+
+## 3. 작업 파일: 작업 하나 = 파일 하나
+`orders/<ID>.md` (ID = `YYYYMMDD-HHMM_작업명`, 현재 시각 기준). 하위 폴더 없음. 이 파일 하나에 지시·수정·검수가 순서대로 쌓인다.
+
+```markdown
+# <ID>
+
+## 요약
+(한국어 2~3줄: 무엇을 왜 바꾸는가 — 사람이 나중에 히스토리로 읽는 용도)
+
+## Order 1
+Target files: `path/a.js`, `path/b.md`
+
+### Changes
+1. `path/a.js` — replace:
+   ```js
+   (exact old code)
+   ```
+   with:
+   ```js
+   (exact new code)
+   ```
+2. ...
+
+### Constraints
+- Do not modify, create, or delete any file not listed above.
+- Delete any file you created for testing before finishing.
+- Never create files under data folders (e.g. `db/`).
+
+### Done when
+- (verifiable checks, e.g. `node --check path/a.js` passes)
+
+## Review 1
+- 판정: PASS | FAIL
+- 확인 내용: (한국어, 테스트 결과·발견 사항)
+- 직접 수정: (리뷰어가 고친 작은 수정 — 없으면 "없음")
+- 문서: (프로젝트 CLAUDE.md의 문서 동기화 항목 반영 여부)
+
+## Order 2  (FAIL이면 수정 지시를 이어서 추가)
+...
+```
+
+### 작성 원칙
+- Order 본문은 **영어**, 요약·검수는 **한국어**.
+- 3단계가 직접 코드를 짜게 하는 것이 목적이다. 요구사항·시그니처·제약·완료 조건은 명확히 주되, **정확한 코드는 꼭 필요한 부분(보안·데이터 경로·기존 코드 교체 지점)에만** 준다.
+- 완료 조건은 실행 가능한 확인 방법으로 쓴다.
+- 큰 작업은 `Order 1`, `Order 2` …로 나누어 순서대로 실행한다.
+
+## 4. 3단계 호출
+```
+cline -P openrouter -c . -t 1800 --json "Read orders/<ID>.md and implement ONLY the section '## Order <N>'. Follow its Constraints. When done, list the files you changed." < /dev/null
+```
+- `< /dev/null`(PowerShell은 앞에 `$null |`)을 빼면 Cline이 입력을 기다리며 무한 대기한다.
+- 출력은 `run_result` 줄만 걸러 본다. 오래 걸릴 작업은 백그라운드로 실행하고 완료 알림을 받는다.
+
+## 5. 검수 (reviewer 에이전트)
+- 어느 경로든 검수는 생략하지 않는다. 1단계는 `reviewer` 에이전트(Sonnet)를 호출하며 작업 파일 경로와 검수할 Order 번호를 넘긴다.
+- 기준: ① 지시·설계와 일치 ② 아키텍처를 깨지 않음 ③ 지시하지 않은 변경·테스트 잔여 파일·실데이터 폴더 오염 없음 ④ 프로젝트 `CLAUDE.md`의 문서 동기화 항목
+- 가능하면 격리된 임시 환경에서 실제 동작을 테스트한다 (실데이터 사용 금지).
+- **작은 문제**(몇 줄 수정, 누락된 정리, 오타, 문서 반영)는 리뷰어가 직접 고치고 기록한다.
+- **큰 문제**(로직 오류, 재설계 필요)는 리뷰어가 `## Order <N+1>`을 작성하고 FAIL을 반환한다 → 1단계가 다시 Cline에 위임한다.
+- 리뷰어는 결과를 작업 파일에 `## Review <N>`으로 추가한다. 1단계는 그 결과를 확인해 사용자에게 `[PASS]`와 짧은 요약을 보고한다.
+
+## 6. 선택 경로(2단계) 흐름
+1. 1단계가 `orders/<ID>.md`에 `## 요약`과 `## Request`(요구사항·완료 조건·금지사항, 코드 정밀 분석 없이)를 쓴다.
+2. 사용자가 안티그래비티 채팅에 "해" 입력 → 2단계가 뼈대 작성, `## Order N` 섹션 추가, Cline 실행.
+3. 2단계는 끝나면 파일 맨 끝에 `## Stage2 Report`와 마지막 줄 `<!-- STAGE2-DONE -->`를 추가한다 (완료 신호).
+4. 1단계는 그 표시를 백그라운드로 감시하다가 감지되면 검수를 맡긴다.
