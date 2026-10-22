@@ -78,7 +78,7 @@ node -e "fetch('https://openrouter.ai/api/v1/models').then(r=>r.json()).then(d=>
 git clone https://github.com/oktoya/dna-kit.git ~/dna-kit
 ```
 
-그다음 Claude Code에게 **"dna-kit 설치해줘"**라고 하면 됩니다. (직접 하려면 `node ~/dna-kit/install.js`)
+그다음 Claude Code에게 **"dna-kit 설치해줘"**라고 하면 됩니다. (직접 하려면 PowerShell은 `node "$HOME\dna-kit\install.js"`, macOS·Git Bash는 `node ~/dna-kit/install.js`)
 
 설치기가 하는 일:
 - `~/.claude/CLAUDE.md`에 전역 지침 블록 설치 (기존 내용은 유지, 블록만 교체)
@@ -93,6 +93,11 @@ git clone https://github.com/oktoya/dna-kit.git ~/dna-kit
    - 여러 PC에서 **동시에** 작업한다면 PC마다 봇을 따로 만듭니다.
 2. 터미널에서 실행하고 토큰을 붙여넣습니다 (토큰은 채팅에 붙여넣지 않습니다):
    ```powershell
+   # Windows PowerShell (PowerShell은 ~ 를 node에 넘길 때 홈 폴더로 바꾸지 않습니다)
+   node "$HOME\.claude\tools\ask-telegram.js" setup
+   ```
+   ```bash
+   # macOS / Git Bash
    node ~/.claude/tools/ask-telegram.js setup
    ```
 3. 안내에 따라 봇에게 `/start`를 보내면 연결 완료 메시지가 옵니다.

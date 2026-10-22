@@ -161,10 +161,11 @@ function main() {
     }
 
     const telegramConfig = path.join(targetBase, 'telegram.json');
+    const askTelegramPath = path.join(targetBase, 'tools', 'ask-telegram.js');
     if (fs.existsSync(telegramConfig)) {
         log('telegram.json 확인', true);
     } else {
-        log('telegram.json 확인', false, '텔레그램을 쓰려면: node ~/.claude/tools/ask-telegram.js setup');
+        log('telegram.json 확인', false, `텔레그램을 쓰려면: node "${askTelegramPath}" setup`);
     }
 
     // 8. Print summary

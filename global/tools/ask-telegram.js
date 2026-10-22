@@ -138,7 +138,7 @@ async function cmdSetup() {
 async function cmdAsk() {
     const config = readConfig();
     if (!config) {
-        console.error('설정이 없습니다. 먼저 실행: node ~/.claude/tools/ask-telegram.js setup');
+        console.error(`설정이 없습니다. 먼저 실행: node "${path.resolve(__filename)}" setup`);
         process.exit(1);
     }
 
@@ -217,7 +217,7 @@ async function cmdAsk() {
 async function cmdListen() {
     const config = readConfig();
     if (!config) {
-        console.error('설정이 없습니다. 먼저 실행: node ~/.claude/tools/ask-telegram.js setup');
+        console.error(`설정이 없습니다. 먼저 실행: node "${path.resolve(__filename)}" setup`);
         process.exit(1);
     }
 
@@ -245,7 +245,7 @@ async function cmdListen() {
 async function cmdSend() {
     const config = readConfig();
     if (!config) {
-        console.error('설정이 없습니다. 먼저 실행: node ~/.claude/tools/ask-telegram.js setup');
+        console.error(`설정이 없습니다. 먼저 실행: node "${path.resolve(__filename)}" setup`);
         process.exit(1);
     }
 
