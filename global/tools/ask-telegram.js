@@ -20,6 +20,43 @@ function writeConfig(config) {
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
 }
 
+const statePath = path.join(homeDir, '.claude', 'telegram-state.json');
+
+function readState() {
+    try {
+        const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+        return typeof st.offset === 'number' ? st : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeState(offset) {
+    try {
+        const dir = path.dirname(statePath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(statePath, JSON.stringify({ offset }), { encoding: 'utf8', mode: 0o600 });
+    } catch {
+        // 저장 실패는 무시한다
+    }
+}
+
+// --resume이면 저장된 위치부터, 없으면 기존처럼 쌓인 메시지를 버린다
+async function startOffset(token) {
+    if (process.argv.includes('--resume')) {
+        const st = readState();
+        if (st) return st.offset;
+    }
+    const off = await ignoreOldMessages(token);
+    if (off > 0) writeState(off);
+    return off;
+}
+
+// 24시간보다 오래된 메시지인지 (--resume으로 오래된 대화를 재생하지 않기 위해)
+function isTooOld(m) {
+    return typeof m.date === 'number' && Date.now() / 1000 - m.date > 86400;
+}
+
 // 전체 마감 시각(ms, 0이면 무제한). 재시도 중에도 지키기 위해 전역으로 둔다
 let deadline = 0;
 
@@ -80,7 +117,7 @@ function sendMessage(token, chatId, text) {
 }
 
 async function getUpdates(token, offset, timeout = 50) {
-    return callApi('getUpdates', { offset, timeout, allowed_updates: ['message'] }, token);
+    return callApi('getUpdates', { offset, timeout, allowed_updates: ['message', 'edited_message'] }, token);
 }
 
 async function ignoreOldMessages(token) {
@@ -132,7 +169,7 @@ async function cmdSetup() {
     console.log(`텔레그램에서 @${me.username} 에게 /start 를 보내세요 (5분 대기)`);
 
     deadline = Date.now() + 300000;
-    let offset = await ignoreOldMessages(token);
+    let offset = await startOffset(token);
     const startTime = Date.now();
     const timeout = 300000;
 
@@ -144,6 +181,7 @@ async function cmdSetup() {
         const updates = await getUpdates(token, offset, 50);
         for (const u of updates) {
             offset = u.update_id + 1;
+            writeState(offset);
             if (u.message && u.message.text) {
                 const chatId = String(u.message.chat.id);
                 writeConfig({ token, chatId, botUsername: me.username });
@@ -190,7 +228,7 @@ async function cmdAsk() {
     }
 
     deadline = parseTimeoutSec() ? Date.now() + parseTimeoutSec() * 1000 : 0;
-    let offset = await ignoreOldMessages(config.token);
+    let offset = await startOffset(config.token);
     await sendMessage(config.token, config.chatId, message);
     const timeoutSec = parseTimeoutSec();
     const startTime = Date.now();
@@ -204,14 +242,18 @@ async function cmdAsk() {
         const updates = await getUpdates(config.token, offset, pollSec(timeoutSec, startTime));
         for (const u of updates) {
             offset = u.update_id + 1;
-            if (!u.message || !(messageText(u.message) || u.message.photo)) continue;
-            if (String(u.message.chat.id) !== String(config.chatId)) continue;
+            writeState(offset);
+            const m = u.message || u.edited_message;
+            if (!m || !(messageText(m) || m.photo)) continue;
+            if (String(m.chat.id) !== String(config.chatId)) continue;
+            if (isTooOld(m)) continue;
 
-            const text = messageText(u.message);
-            if (u.message.photo || awaitingFree) {
-                const photo = await downloadPhoto(config.token, u.message);
+            const text = messageText(m);
+            if (m.photo || awaitingFree) {
+                const photo = await downloadPhoto(config.token, m);
                 const out = { choice: 0, text: text };
                 if (photo) out.photo = photo;
+                if (u.edited_message) out.edited = true;
                 await sendMessage(config.token, config.chatId, '✅ 입력 내용으로 진행합니다.');
                 console.log(JSON.stringify(out));
                 process.exit(0);
@@ -220,7 +262,9 @@ async function cmdAsk() {
                 const num = /^\d+$/.test(text) ? parseInt(text, 10) : -1;
                 if (num >= 1 && num <= options.length) {
                     await sendMessage(config.token, config.chatId, `✅ ${num}번으로 진행합니다.`);
-                    console.log(JSON.stringify({ choice: num, text: options[num - 1] }));
+                    const out = { choice: num, text: options[num - 1] };
+                    if (u.edited_message) out.edited = true;
+                    console.log(JSON.stringify(out));
                     process.exit(0);
                 }
                 if (num === 0) {
@@ -231,7 +275,9 @@ async function cmdAsk() {
                 await sendMessage(config.token, config.chatId, `번호(0~${options.length})로 다시 보내주세요.`);
             } else {
                 await sendMessage(config.token, config.chatId, '✅ 입력 내용으로 진행합니다.');
-                console.log(JSON.stringify({ choice: 0, text: text }));
+                const out = { choice: 0, text: text };
+                if (u.edited_message) out.edited = true;
+                console.log(JSON.stringify(out));
                 process.exit(0);
             }
         }
@@ -245,7 +291,7 @@ async function cmdListen() {
     }
 
     deadline = parseTimeoutSec() ? Date.now() + parseTimeoutSec() * 1000 : 0;
-    let offset = await ignoreOldMessages(config.token);
+    let offset = await startOffset(config.token);
     const timeoutSec = parseTimeoutSec();
     const startTime = Date.now();
 
@@ -257,11 +303,15 @@ async function cmdListen() {
         const updates = await getUpdates(config.token, offset, pollSec(timeoutSec, startTime));
         for (const u of updates) {
             offset = u.update_id + 1;
-            if (!u.message || !(messageText(u.message) || u.message.photo)) continue;
-            if (String(u.message.chat.id) !== String(config.chatId)) continue;
-            const photo = await downloadPhoto(config.token, u.message);
-            const out = { text: messageText(u.message) };
+            writeState(offset);
+            const m = u.message || u.edited_message;
+            if (!m || !(messageText(m) || m.photo)) continue;
+            if (String(m.chat.id) !== String(config.chatId)) continue;
+            if (isTooOld(m)) continue;
+            const photo = await downloadPhoto(config.token, m);
+            const out = { text: messageText(m) };
             if (photo) out.photo = photo;
+            if (u.edited_message) out.edited = true;
             console.log(JSON.stringify(out));
             process.exit(0);
         }
@@ -284,8 +334,8 @@ async function cmdSend() {
 function printUsage() {
     console.error(`사용법:
   node ask-telegram.js setup
-  node ask-telegram.js ask    [--timeout <sec>]   (JSON on stdin)
-  node ask-telegram.js listen [--timeout <sec>]
+  node ask-telegram.js ask    [--timeout <sec>] [--resume]   (JSON on stdin)
+  node ask-telegram.js listen [--timeout <sec>] [--resume]
   node ask-telegram.js send                       (text on stdin)`);
 }
 
