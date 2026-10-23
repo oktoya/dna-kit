@@ -1,6 +1,6 @@
 ---
 name: coder
-description: System DNA 프로젝트의 3단계 코드 작성 담당(직접 모드). 1단계(Opus)가 쓴 orders/<ID>.md의 지정된 Order 하나를 그대로 구현한다. 실행 모드가 direct일 때 1단계가 작업 파일 경로와 Order 번호를 넘겨 호출한다.
+description: System DNA 프로젝트의 3단계 코드 작성 담당(강·중 파워 모드). 1단계(Opus)가 쓴 orders/<ID>.md의 지정된 Order 하나를 그대로 구현한다. 파워 모드가 강(full)·중(mid)일 때 1단계가 작업 파일 경로와 Order 번호를 넘겨 호출한다.
 model: sonnet
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---
