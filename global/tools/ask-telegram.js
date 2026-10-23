@@ -54,6 +54,26 @@ async function callApi(method, params, token) {
     }
 }
 
+function messageText(m) {
+    return (m.text || m.caption || '').trim();
+}
+
+async function downloadPhoto(token, m) {
+    try {
+        if (!Array.isArray(m.photo) || m.photo.length === 0) return null;
+        const file_id = m.photo[m.photo.length - 1].file_id;
+        const f = await callApi('getFile', { file_id }, token);
+        const res = await fetch(`${apiBase}/file/bot${token}/${f.file_path}`);
+        if (!res.ok) return null;
+        const buf = Buffer.from(await res.arrayBuffer());
+        const dest = path.join(os.tmpdir(), 'tg-' + Date.now() + path.extname(f.file_path || '.jpg'));
+        fs.writeFileSync(dest, buf);
+        return dest;
+    } catch {
+        return null;
+    }
+}
+
 function sendMessage(token, chatId, text) {
     const truncated = text.slice(0, 4000);
     return callApi('sendMessage', { chat_id: chatId, text: truncated }, token);
@@ -184,13 +204,16 @@ async function cmdAsk() {
         const updates = await getUpdates(config.token, offset, pollSec(timeoutSec, startTime));
         for (const u of updates) {
             offset = u.update_id + 1;
-            if (!u.message || !u.message.text) continue;
+            if (!u.message || !(messageText(u.message) || u.message.photo)) continue;
             if (String(u.message.chat.id) !== String(config.chatId)) continue;
 
-            const text = u.message.text.trim();
-            if (awaitingFree) {
+            const text = messageText(u.message);
+            if (u.message.photo || awaitingFree) {
+                const photo = await downloadPhoto(config.token, u.message);
+                const out = { choice: 0, text: text };
+                if (photo) out.photo = photo;
                 await sendMessage(config.token, config.chatId, '✅ 입력 내용으로 진행합니다.');
-                console.log(JSON.stringify({ choice: 0, text: text }));
+                console.log(JSON.stringify(out));
                 process.exit(0);
             }
             if (options.length > 0) {
@@ -234,9 +257,12 @@ async function cmdListen() {
         const updates = await getUpdates(config.token, offset, pollSec(timeoutSec, startTime));
         for (const u of updates) {
             offset = u.update_id + 1;
-            if (!u.message || !u.message.text) continue;
+            if (!u.message || !(messageText(u.message) || u.message.photo)) continue;
             if (String(u.message.chat.id) !== String(config.chatId)) continue;
-            console.log(JSON.stringify({ text: u.message.text.trim() }));
+            const photo = await downloadPhoto(config.token, u.message);
+            const out = { text: messageText(u.message) };
+            if (photo) out.photo = photo;
+            console.log(JSON.stringify(out));
             process.exit(0);
         }
     }

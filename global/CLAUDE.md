@@ -47,7 +47,7 @@
 
 `~/.claude/telegram.json`이 있을 때만 적용한다. 도구: `node ~/.claude/tools/ask-telegram.js <명령>`
 - `ask` — stdin으로 `{"project":"...","question":"...","options":["...","..."]}` → 답을 기다려 `{"choice":N,"text":"..."}` 출력 (0 = 직접 입력)
-- `listen --timeout <초>` — 사용자의 다음 메시지를 기다려 `{"text":"..."}` 출력. 시간 초과면 종료 코드 2
+- `listen --timeout <초>` — 사용자의 다음 메시지를 기다려 `{"text":"..."}` 출력. 시간 초과면 종료 코드 2. `listen`/`ask` 출력에 사진 메시지면 `"photo":"<경로>"`가 포함될 수 있다 — 답하기 전에 Read 도구로 그 이미지 파일을 읽는다
 - `send` — stdin 텍스트를 그대로 전송
 
 규칙:
