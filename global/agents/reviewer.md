@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: System DNA 프로젝트의 검수 담당. 3단계(Cline)가 구현한 작업을 orders/<ID>.md 기준으로 리뷰·테스트하고, 작은 문제는 직접 고치며, 큰 문제는 다음 Order를 작성한다. 1단계가 작업 파일 경로와 Order 번호를 넘겨 호출한다.
+description: System DNA 프로젝트의 검수 담당. 3단계(Cline 또는 coder)가 구현한 작업을 orders/<ID>.md 기준으로 리뷰·테스트하고, 작은 문제는 직접 고치며, 큰 문제는 다음 Order를 작성한다. 1단계가 작업 파일 경로와 Order 번호를 넘겨 호출한다.
 model: sonnet
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---
