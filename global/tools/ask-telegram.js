@@ -463,7 +463,8 @@ async function cmdAsk() {
         await sleepPoll();
     }
 }
-// --watch-handoff: 같은 폴더의 dna-handoff.js check를 주기적으로 실행한다 (호스트가 있을 때만)
+// 인계 자동 확인: 이 PC에 이름(dna-host)이 있으면 listen이 기본으로 같은 폴더의 dna-handoff.js check를 주기적으로 실행한다.
+// 끄려면 --no-watch-handoff (--watch-handoff는 옛 규칙 호환용으로 받기만 하고 아무 일도 하지 않는다)
 const WATCH_MS = parseInt(process.env.DNA_HANDOFF_WATCH_MS, 10) > 0 ? parseInt(process.env.DNA_HANDOFF_WATCH_MS, 10) : 30000;
 let lastWatch = 0;
 
@@ -491,7 +492,7 @@ async function cmdListen() {
     let seen = await initSeen(config.token);
     const timeoutSec = parseTimeoutSec();
     const startTime = Date.now();
-    const watch = process.argv.includes('--watch-handoff') && !!host;
+    const watch = !process.argv.includes('--no-watch-handoff') && !!host;
 
     while (true) {
         if (timeoutSec > 0 && Date.now() - startTime > timeoutSec * 1000) {
@@ -556,7 +557,8 @@ function printUsage() {
     console.error(`사용법:
   node ask-telegram.js setup
   node ask-telegram.js ask    [--timeout <sec>] [--resume]   (JSON on stdin)
-  node ask-telegram.js listen [--timeout <sec>] [--resume] [--watch-handoff]
+  node ask-telegram.js listen [--timeout <sec>] [--resume] [--no-watch-handoff]
+                                                   (이 PC에 이름이 있으면 인계 자동 확인이 기본; --watch-handoff는 기본값이라 생략 가능)
   node ask-telegram.js send                       (text on stdin)
   node ask-telegram.js whoami                     (이 PC의 ~/.claude/dna-host 표시)
 종료 코드: 0 정상, 1 오류, 2 시간 초과, 3 옛 버전(롱폴링) PC와 60초 넘게 충돌({"conflict":true}) — 그 PC의 dna-kit를 업데이트`);
