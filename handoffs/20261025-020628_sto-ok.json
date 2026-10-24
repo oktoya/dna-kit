@@ -18,7 +18,7 @@
   "pending": "사용자에게 설계안 확인을 아직 받지 않음. Order 1(서버)은 아직 작성 전.",
   "next": "설계안을 사용자에게 요약해 보여 주고 확인받은 뒤, ## Order 1(서버: users.offline_pin, offline-pack, offline-sync, offline_records, 입출고 공통 함수 분리)을 영어로 작성해 coder에 위임하고 reviewer로 검수.",
   "notes": "참고: 서버 입출고는 routes/transactions.js POST /, 백업은 server.js runBackup(), 브라우저 bcryptjs는 node_modules/bcryptjs/dist/bcrypt.min.js. 서버는 http만 지원(서비스 워커는 HTTPS 배포에서만 동작). 선별 서버는 종료됨.",
-  "status": "open",
-  "taken_by": null,
-  "taken_at": null
+  "status": "taken",
+  "taken_by": "@3",
+  "taken_at": "2026-10-24T17:09:30.743Z"
 }
