@@ -8,10 +8,14 @@ const { spawnSync } = require('child_process');
 function main() {
     const args = process.argv.slice(2);
     let homeDir = os.homedir();
+    let hostArg = null;
 
     for (let i = 0; i < args.length; i++) {
         if (args[i] === '--home' && i + 1 < args.length) {
             homeDir = args[i + 1];
+            i++;
+        } else if (args[i] === '--host' && i + 1 < args.length) {
+            hostArg = args[i + 1];
             i++;
         }
     }
@@ -166,6 +170,103 @@ function main() {
         log('telegram.json 확인', true);
     } else {
         log('telegram.json 확인', false, `텔레그램을 쓰려면: node "${askTelegramPath}" setup`);
+    }
+
+    // 7-1. dna-kit.json (kitRoot + remote) for dna-handoff.js
+    try {
+        let remote = null;
+        try {
+            const r = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: kitRoot, encoding: 'utf8', timeout: 20000 });
+            if (r.status === 0 && r.stdout.trim()) remote = r.stdout.trim();
+        } catch (e) { /* remote stays null */ }
+        fs.writeFileSync(path.join(targetBase, 'dna-kit.json'), JSON.stringify({ kitRoot, remote }, null, 2) + '\n', 'utf8');
+        if (remote) {
+            log('dna-kit.json 작성', true, remote);
+        } else {
+            log('dna-kit.json 작성', false, '키트의 git 원격(origin)을 찾지 못해 remote를 null로 기록했습니다');
+        }
+    } catch (e) {
+        log('dna-kit.json 작성', false, e.message);
+    }
+
+    // 7-2. dna-host (multi-PC handoff)
+    const hostFile = path.join(targetBase, 'dna-host');
+    const hostsFile = path.join(targetBase, 'dna-hosts.json');
+    const parseHost = (v) => {
+        const m = /^[@＠](\d{1,2})\s+(\S.*)$/.exec(String(v).trim());
+        const n = m ? parseInt(m[1], 10) : 0;
+        return m && n >= 1 && n <= 99 ? { n, label: m[2].trim() } : null;
+    };
+    // 이 PC의 이름 -> 번호를 dna-hosts.json에 합친다 (다른 PC 항목은 그대로 둔다)
+    const registerName = (n, label) => {
+        try {
+            if (/\s/.test(label)) {
+                log('PC 이름 경고', false, '이름에 공백이 있으면 @이름 주소 지정이 되지 않습니다(@번호는 가능)');
+                return;
+            }
+            let map = {};
+            try {
+                const o = JSON.parse(fs.readFileSync(hostsFile, 'utf8'));
+                if (o && typeof o === 'object' && !Array.isArray(o)) map = o;
+            } catch (e) { /* 없거나 깨졌으면 새로 시작 */ }
+            map[label] = n;
+            fs.writeFileSync(hostsFile, JSON.stringify(map, null, 2) + '\n', 'utf8');
+        } catch (e) {
+            log('dna-hosts.json 작성', false, e.message);
+        }
+    };
+    // 터미널에서 한 줄 입력 받기 (동기)
+    const askLine = (prompt) => {
+        process.stdout.write(prompt);
+        const buf = Buffer.alloc(1);
+        const bytes = [];
+        while (true) {
+            let n = 0;
+            try {
+                n = fs.readSync(0, buf, 0, 1, null);
+            } catch (e) {
+                if (e.code === 'EAGAIN') continue;
+                if (e.code === 'EOF') break;
+                throw e;
+            }
+            if (n === 0) break;
+            if (buf[0] === 10) break;
+            bytes.push(buf[0]);
+        }
+        return Buffer.from(bytes).toString('utf8').replace(/\r$/, '').trim();
+    };
+    const hostHint = '여러 PC에서 인계를 쓰려면: node install.js --host "@1 노트북"';
+    if (hostArg !== null) {
+        const h = parseHost(hostArg);
+        if (h) {
+            fs.writeFileSync(hostFile, `@${h.n} ${h.label}\n`, 'utf8');
+            log('dna-host 작성', true, `@${h.n} ${h.label}`);
+            registerName(h.n, h.label);
+        } else {
+            log('dna-host 작성', false, `--host 형식이 올바르지 않습니다(예: --host "@1 노트북", 번호 1~99): ${hostArg}`);
+        }
+    } else if (fs.existsSync(hostFile)) {
+        const content = (fs.readFileSync(hostFile, 'utf8').split(/\r?\n/).find((l) => l.trim()) || '').trim();
+        log('dna-host 확인', true, content);
+        const h = parseHost(content);
+        if (h) registerName(h.n, h.label);
+    } else if (process.stdin.isTTY) {
+        let h = null;
+        for (let attempt = 0; attempt < 2 && !h; attempt++) {
+            const input = askLine('이 PC의 번호와 이름을 입력하세요 (예: @1 노트북, 빈칸이면 건너뜀): ');
+            if (!input) break;
+            h = parseHost(input);
+            if (!h) console.log('형식이 올바르지 않습니다. "@<1~99> <이름>" 형태로 입력하세요.');
+        }
+        if (h) {
+            fs.writeFileSync(hostFile, `@${h.n} ${h.label}\n`, 'utf8');
+            log('dna-host 작성', true, `@${h.n} ${h.label}`);
+            registerName(h.n, h.label);
+        } else {
+            log('dna-host 확인', false, hostHint);
+        }
+    } else {
+        log('dna-host 확인', false, hostHint);
     }
 
     // 8. Print summary

@@ -21,11 +21,82 @@ function writeConfig(config) {
 }
 
 const statePath = path.join(homeDir, '.claude', 'telegram-state.json');
+const hostPath = path.join(homeDir, '.claude', 'dna-host');
 
+// 이 PC의 식별자: ~/.claude/dna-host 첫 비어 있지 않은 줄 "@<n> <label>" (n=1~99)
+function readHost() {
+    try {
+        const line = fs.readFileSync(hostPath, 'utf8').split(/\r?\n/).map(l => l.trim()).find(l => l);
+        if (!line) return null;
+        const mt = /^@(\d{1,2})\s+(.+)$/.exec(line);
+        if (!mt) return null;
+        const n = parseInt(mt[1], 10);
+        if (n < 1 || n > 99) return null;
+        return { num: n, id: '@' + n, label: mt[2].trim() };
+    } catch {
+        return null;
+    }
+}
+
+const host = readHost();
+
+// 보내는 모든 메시지 앞에 PC 표시를 붙인다 (호스트가 없으면 그대로)
+function tagText(text) {
+    return host ? `[${host.id} ${host.label}] ${text}` : text;
+}
+
+const namesPath = path.join(homeDir, '.claude', 'dna-hosts.json');
+
+// 이름 -> 번호 표 (~/.claude/dna-hosts.json, 설치기가 관리)
+function readNameMap() {
+    try {
+        const o = JSON.parse(fs.readFileSync(namesPath, 'utf8'));
+        return o && typeof o === 'object' && !Array.isArray(o) ? o : {};
+    } catch {
+        return {};
+    }
+}
+
+// 이름(대소문자 무시)을 번호로 바꾼다. 모르는 이름이면 null
+function resolveName(name) {
+    const key = name.toLowerCase();
+    if (host && host.label.toLowerCase() === key) return host.num;
+    const map = readNameMap();
+    for (const k of Object.keys(map)) {
+        const n = parseInt(map[k], 10);
+        if (k.toLowerCase() === key && n >= 1 && n <= 99) return n;
+    }
+    return null;
+}
+
+// 맨 앞의 "@N" / "@all" / "@이름" 주소를 읽는다. 반환: { text, to }
+function parseAddress(text) {
+    const mt = /^[@＠]([^\s@＠]+)\s+/.exec(text);
+    if (!mt) return { text, to: null };
+    const word = mt[1];
+    let to = null;
+    if (/^all$/i.test(word)) to = '@all';
+    else if (/^\d{1,2}$/.test(word)) to = '@' + parseInt(word, 10);
+    else {
+        const n = resolveName(word);
+        if (n) to = '@' + n;
+    }
+    if (!to) return { text, to: null };
+    return { text: text.slice(mt[0].length).trim(), to };
+}
+
+// 다른 PC 앞으로 온 메시지인가 (조용히 건너뛴다: 서버에 남겨 그 PC가 가져가게 한다)
+function isForeign(to) {
+    return !!(host && to && to !== '@all' && to !== host.id);
+}
+
+// 저장된 위치. 예전 형식 {offset:N}은 seen = N-1 로 읽는다
 function readState() {
     try {
         const st = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-        return typeof st.offset === 'number' ? st : null;
+        if (typeof st.seen === 'number') return { seen: st.seen };
+        if (typeof st.offset === 'number') return { seen: st.offset - 1 };
+        return null;
     } catch {
         return null;
     }
@@ -41,11 +112,22 @@ function writeState(offset) {
     }
 }
 
-// --resume이면 저장된 위치부터, 없으면 기존처럼 쌓인 메시지를 버린다
+// 이 PC가 처리한 가장 큰 update_id 저장
+function writeSeen(seen) {
+    try {
+        const dir = path.dirname(statePath);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(statePath, JSON.stringify({ seen }), { encoding: 'utf8', mode: 0o600 });
+    } catch {
+        // 저장 실패는 무시한다
+    }
+}
+
+// setup 전용: --resume이면 저장된 위치부터, 없으면 기존처럼 쌓인 메시지를 버린다
 async function startOffset(token) {
     if (process.argv.includes('--resume')) {
         const st = readState();
-        if (st) return st.offset;
+        if (st) return st.seen + 1;
     }
     const off = await ignoreOldMessages(token);
     if (off > 0) writeState(off);
@@ -57,12 +139,72 @@ function isTooOld(m) {
     return typeof m.date === 'number' && Date.now() / 1000 - m.date > 86400;
 }
 
+// listen/ask는 "엿보기" 폴링: 서버에 offset 확인을 보내지 않고 timeout 0으로 주기적으로 읽는다.
+// 다른 PC 앞으로 온 메시지를 읽음 처리해 버리지 않기 위해서다.
+const POLL_MS = parseInt(process.env.DNA_TG_POLL_MS, 10) > 0 ? parseInt(process.env.DNA_TG_POLL_MS, 10) : 3000;
+const ALLOWED = ['message', 'edited_message'];
+const pollCtx = { ups: [], seen: 0 };
+
+async function peekUpdates(token) {
+    const ups = await callApi('getUpdates', { timeout: 0, allowed_updates: ALLOWED }, token);
+    return ups.slice().sort((x, y) => x.update_id - y.update_id);
+}
+
+// 서버에 쌓인 메시지가 텔레그램 한도(100개, 24시간)에 닿지 않게 오래된 것을 정리한다.
+// 6시간 넘은 앞쪽 메시지, 또는 90개 이상 쌓였으면 가장 오래된 40개를 확인 처리한다.
+// 이 PC가 아직 처리하지 않은 것(seen 초과)은 건드리지 않는다.
+async function cleanupBacklog(token, ups, seen) {
+    try {
+        if (!ups || !ups.length) return;
+        const nowSec = Date.now() / 1000;
+        let upTo = 0;
+        for (const u of ups) {
+            const m = u.message || u.edited_message;
+            const d = m ? (m.edit_date || m.date) : null;
+            if (typeof d === 'number' && nowSec - d > 6 * 3600) upTo = u.update_id;
+            else break;
+        }
+        if (ups.length >= 90) upTo = Math.max(upTo, ups[39].update_id);
+        upTo = Math.min(upTo, seen);
+        if (upTo <= 0) return;
+        await callApi('getUpdates', { offset: upTo + 1, limit: 1, timeout: 0, allowed_updates: ALLOWED }, token);
+    } catch {
+        // 정리 실패는 무시한다
+    }
+}
+
+// listen/ask 시작 위치: --resume이면 저장된 seen, 아니면 지금 쌓인 메시지는 무시
+async function initSeen(token) {
+    if (process.argv.includes('--resume')) {
+        const st = readState();
+        if (st) return st.seen;
+    }
+    const ups = await peekUpdates(token);
+    const seen = ups.length ? ups[ups.length - 1].update_id : 0;
+    if (ups.length) writeSeen(seen);
+    await cleanupBacklog(token, ups, seen);
+    return seen;
+}
+
+async function exitOk(token) {
+    await cleanupBacklog(token, pollCtx.ups, pollCtx.seen);
+    process.exit(0);
+}
+
+function sleepPoll() {
+    let w = POLL_MS;
+    if (deadline) w = Math.min(w, Math.max(0, deadline - Date.now()));
+    return new Promise(r => setTimeout(r, w));
+}
+
 // 전체 마감 시각(ms, 0이면 무제한). 재시도 중에도 지키기 위해 전역으로 둔다
 let deadline = 0;
 
 async function callApi(method, params, token) {
     const url = `${apiBase}/bot${token}/${method}`;
     let apiErr = null;
+    let conflict = false;
+    let conflictSince = 0;
     while (true) {
         try {
             const res = await fetch(url, {
@@ -73,9 +215,26 @@ async function callApi(method, params, token) {
             const data = await res.json();
             if (data.ok) return data.result;
             apiErr = new Error(data.description || 'API error');
+            conflict = data.error_code === 409;
             throw apiErr;
         } catch (e) {
-            if (e === apiErr) throw e; // API 오류는 재시도 없이 전달
+            if (e === apiErr) {
+                // 요청이 겹치거나 옛 버전(롱폴링) PC가 있으면 Conflict(409)가 온다: 1~3초 뒤 재시도, 60초 계속되면 포기
+                if (method === 'getUpdates' && (conflict || /Conflict/i.test(e.message))) {
+                    if (!conflictSince) conflictSince = Date.now();
+                    if (Date.now() - conflictSince >= 60000) {
+                        console.log(JSON.stringify({ conflict: true }));
+                        process.exit(3);
+                    }
+                    if (deadline && Date.now() >= deadline) {
+                        console.log(JSON.stringify({ timeout: true }));
+                        process.exit(2);
+                    }
+                    await new Promise(r => setTimeout(r, 1000 + Math.random() * 2000));
+                    continue;
+                }
+                throw e; // API 오류는 재시도 없이 전달
+            }
             console.error(`API ${method} 오류: ${e.message}. 5초 후 재시도...`);
             let wait = 5000;
             if (deadline) {
@@ -112,7 +271,7 @@ async function downloadPhoto(token, m) {
 }
 
 function sendMessage(token, chatId, text) {
-    const truncated = text.slice(0, 4000);
+    const truncated = tagText(text).slice(0, 4000);
     return callApi('sendMessage', { chat_id: chatId, text: truncated }, token);
 }
 
@@ -228,8 +387,15 @@ async function cmdAsk() {
     }
 
     deadline = parseTimeoutSec() ? Date.now() + parseTimeoutSec() * 1000 : 0;
-    let offset = await startOffset(config.token);
-    await sendMessage(config.token, config.chatId, message);
+    let seen = await initSeen(config.token);
+    // 이 질문과 그에 딸린 안내 메시지의 id: 이들에 대한 텔레그램 답장은 주소와 관계없이 이 PC 몫이다
+    const myMsgIds = new Set();
+    const say = async text => {
+        const sent = await sendMessage(config.token, config.chatId, text);
+        if (sent && sent.message_id) myMsgIds.add(sent.message_id);
+        return sent;
+    };
+    await say(message);
     const timeoutSec = parseTimeoutSec();
     const startTime = Date.now();
     let awaitingFree = false;
@@ -239,50 +405,81 @@ async function cmdAsk() {
             console.log(JSON.stringify({ timeout: true }));
             process.exit(2);
         }
-        const updates = await getUpdates(config.token, offset, pollSec(timeoutSec, startTime));
+        const updates = await peekUpdates(config.token);
+        pollCtx.ups = updates;
         for (const u of updates) {
-            offset = u.update_id + 1;
-            writeState(offset);
+            if (u.update_id <= seen) continue;
+            seen = u.update_id;
+            pollCtx.seen = seen;
+            writeSeen(seen);
             const m = u.message || u.edited_message;
             if (!m || !(messageText(m) || m.photo)) continue;
             if (String(m.chat.id) !== String(config.chatId)) continue;
             if (isTooOld(m)) continue;
 
-            const text = messageText(m);
+            const addr = parseAddress(messageText(m));
+            const rt = m.reply_to_message;
+            let forMe = false;
+            if (rt && myMsgIds.has(rt.message_id)) forMe = true;
+            else if (rt && rt.from && rt.from.is_bot) continue; // 다른 봇 메시지(다른 PC의 질문)에 대한 답장
+            if (!forMe && isForeign(addr.to)) continue;
+            const text = addr.text;
             if (m.photo || awaitingFree) {
                 const photo = await downloadPhoto(config.token, m);
                 const out = { choice: 0, text: text };
                 if (photo) out.photo = photo;
+                if (addr.to) out.to = addr.to;
                 if (u.edited_message) out.edited = true;
-                await sendMessage(config.token, config.chatId, '✅ 입력 내용으로 진행합니다.');
+                await say('✅ 입력 내용으로 진행합니다.');
                 console.log(JSON.stringify(out));
-                process.exit(0);
+                await exitOk(config.token);
             }
             if (options.length > 0) {
                 const num = /^\d+$/.test(text) ? parseInt(text, 10) : -1;
                 if (num >= 1 && num <= options.length) {
-                    await sendMessage(config.token, config.chatId, `✅ ${num}번으로 진행합니다.`);
+                    await say(`✅ ${num}번으로 진행합니다.`);
                     const out = { choice: num, text: options[num - 1] };
+                    if (addr.to) out.to = addr.to;
                     if (u.edited_message) out.edited = true;
                     console.log(JSON.stringify(out));
-                    process.exit(0);
+                    await exitOk(config.token);
                 }
                 if (num === 0) {
                     awaitingFree = true;
-                    await sendMessage(config.token, config.chatId, '✏️ 내용을 입력해 주세요.');
+                    await say('✏️ 내용을 입력해 주세요.');
                     continue;
                 }
-                await sendMessage(config.token, config.chatId, `번호(0~${options.length})로 다시 보내주세요.`);
+                await say(`번호(0~${options.length})로 다시 보내주세요.`);
             } else {
-                await sendMessage(config.token, config.chatId, '✅ 입력 내용으로 진행합니다.');
+                await say('✅ 입력 내용으로 진행합니다.');
                 const out = { choice: 0, text: text };
+                if (addr.to) out.to = addr.to;
                 if (u.edited_message) out.edited = true;
                 console.log(JSON.stringify(out));
-                process.exit(0);
+                await exitOk(config.token);
             }
         }
+        await cleanupBacklog(config.token, updates, seen);
+        await sleepPoll();
     }
 }
+// --watch-handoff: 같은 폴더의 dna-handoff.js check를 주기적으로 실행한다 (호스트가 있을 때만)
+const WATCH_MS = parseInt(process.env.DNA_HANDOFF_WATCH_MS, 10) > 0 ? parseInt(process.env.DNA_HANDOFF_WATCH_MS, 10) : 30000;
+let lastWatch = 0;
+
+function checkHandoff() {
+    lastWatch = Date.now();
+    try {
+        const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, 'dna-handoff.js'), 'check'], {
+            encoding: 'utf8', timeout: 20000, env: process.env
+        });
+        if (r.status === 0 && r.stdout) return JSON.parse(r.stdout);
+    } catch {
+        // 확인 실패는 무시하고 계속한다
+    }
+    return null;
+}
+
 async function cmdListen() {
     const config = readConfig();
     if (!config) {
@@ -291,30 +488,46 @@ async function cmdListen() {
     }
 
     deadline = parseTimeoutSec() ? Date.now() + parseTimeoutSec() * 1000 : 0;
-    let offset = await startOffset(config.token);
+    let seen = await initSeen(config.token);
     const timeoutSec = parseTimeoutSec();
     const startTime = Date.now();
+    const watch = process.argv.includes('--watch-handoff') && !!host;
 
     while (true) {
         if (timeoutSec > 0 && Date.now() - startTime > timeoutSec * 1000) {
             console.log(JSON.stringify({ timeout: true }));
             process.exit(2);
         }
-        const updates = await getUpdates(config.token, offset, pollSec(timeoutSec, startTime));
+        if (watch && Date.now() - lastWatch >= WATCH_MS) {
+            const rec = checkHandoff();
+            if (rec) {
+                console.log(JSON.stringify({ handoff: rec }));
+                await exitOk(config.token);
+            }
+        }
+        const updates = await peekUpdates(config.token);
+        pollCtx.ups = updates;
         for (const u of updates) {
-            offset = u.update_id + 1;
-            writeState(offset);
+            if (u.update_id <= seen) continue;
+            seen = u.update_id;
+            pollCtx.seen = seen;
+            writeSeen(seen);
             const m = u.message || u.edited_message;
             if (!m || !(messageText(m) || m.photo)) continue;
             if (String(m.chat.id) !== String(config.chatId)) continue;
             if (isTooOld(m)) continue;
+            const addr = parseAddress(messageText(m));
+            if (isForeign(addr.to)) continue;
             const photo = await downloadPhoto(config.token, m);
-            const out = { text: messageText(m) };
+            const out = { text: addr.text };
             if (photo) out.photo = photo;
+            if (addr.to) out.to = addr.to;
             if (u.edited_message) out.edited = true;
             console.log(JSON.stringify(out));
-            process.exit(0);
+            await exitOk(config.token);
         }
+        await cleanupBacklog(config.token, updates, seen);
+        await sleepPoll();
     }
 }
 
@@ -331,12 +544,22 @@ async function cmdSend() {
     process.exit(0);
 }
 
+function cmdWhoami() {
+    const out = host ? { host: host.id, label: host.label } : { host: null };
+    const names = readNameMap();
+    if (Object.keys(names).length) out.names = names;
+    console.log(JSON.stringify(out));
+    process.exit(0);
+}
+
 function printUsage() {
     console.error(`사용법:
   node ask-telegram.js setup
   node ask-telegram.js ask    [--timeout <sec>] [--resume]   (JSON on stdin)
-  node ask-telegram.js listen [--timeout <sec>] [--resume]
-  node ask-telegram.js send                       (text on stdin)`);
+  node ask-telegram.js listen [--timeout <sec>] [--resume] [--watch-handoff]
+  node ask-telegram.js send                       (text on stdin)
+  node ask-telegram.js whoami                     (이 PC의 ~/.claude/dna-host 표시)
+종료 코드: 0 정상, 1 오류, 2 시간 초과, 3 옛 버전(롱폴링) PC와 60초 넘게 충돌({"conflict":true}) — 그 PC의 dna-kit를 업데이트`);
 }
 
 async function main() {
@@ -349,6 +572,7 @@ async function main() {
             case 'ask': await cmdAsk(); break;
             case 'listen': await cmdListen(); break;
             case 'send': await cmdSend(); break;
+            case 'whoami': cmdWhoami(); break;
             default: printUsage(); process.exit(1);
         }
     } catch (e) {

@@ -90,7 +90,8 @@ git clone https://github.com/oktoya/dna-kit.git ~/dna-kit
 
 설치기가 하는 일:
 - `~/.claude/CLAUDE.md`에 전역 지침 블록 설치 (기존 내용은 유지, 블록만 교체)
-- `~/.claude/agents/reviewer.md` (Sonnet 검수자), `~/.claude/tools/ask-telegram.js` (텔레그램 도구) 복사
+- `~/.claude/agents/reviewer.md` (Sonnet 검수자), `~/.claude/tools/ask-telegram.js` (텔레그램 도구), `~/.claude/tools/dna-handoff.js` (PC 간 작업 인계 도구) 복사
+- `~/.claude/dna-kit.json` 작성, `--host "@1 노트북"`을 주면 `~/.claude/dna-host` 작성
 - `~/.claude/dna-template/`에 DNA·안티그래비티 규칙 원본 복사
 - `cline`, 텔레그램 설정 여부 점검
 
@@ -98,7 +99,7 @@ git clone https://github.com/oktoya/dna-kit.git ~/dna-kit
 
 1. 텔레그램에서 `@BotFather` 검색 → `/newbot` → 이름과 아이디 입력 → **토큰** 복사
    - 다른 용도(예: 앱 알림)로 쓰는 봇과 **별개의 봇**을 만듭니다.
-   - 여러 PC에서 **동시에** 작업한다면 PC마다 봇을 따로 만듭니다.
+   - 여러 PC는 봇 하나를 함께 씁니다(PC마다 `setup`은 같은 토큰으로). 여러 PC가 동시에 들을 수 있습니다 ([인계](#여러-pc에서-작업-이어서-하기-인계) 참고).
 2. 터미널에서 실행하고 토큰을 붙여넣습니다 (토큰은 채팅에 붙여넣지 않습니다):
    ```powershell
    # Windows PowerShell (PowerShell은 ~ 를 node에 넘길 때 홈 폴더로 바꾸지 않습니다)
@@ -131,6 +132,22 @@ git clone https://github.com/oktoya/dna-kit.git ~/dna-kit
    - 테스트 방법: `npm test`
    ```
 4. 작업 기록 폴더 `orders/`는 첫 작업 때 자동으로 생깁니다.
+
+## 여러 PC에서 작업 이어서 하기 (인계)
+
+노트북·집 PC·사무실처럼 PC가 여러 대일 때 하던 작업을 다른 PC로 넘길 수 있습니다.
+
+1. **PC마다 호스트 이름 등록**: `node ~/dna-kit/install.js`를 터미널에서 실행하면 이 PC의 번호와 이름을 물어봅니다(예 `@1 노트북`, PC마다 다른 번호 1~99, 이름은 공백 없이 권장). 묻지 않고 정하려면 `--host "@1 노트북"`. 다른 PC에서 이름을 정하거나 바꾸려면 그 PC에서 `git pull` 후 `node install.js`(또는 `--host`)를 다시 실행합니다. 이름은 `~/.claude/dna-host`에 저장되고 이 PC의 이름→번호가 `~/.claude/dna-hosts.json`에 합쳐집니다. `@이름`으로 다른 PC를 부르려면 그 PC의 이름을 이 PC의 `dna-hosts.json`(예 `{ "옥북에어": 1, "집PC": 2 }`)에 직접 적어 두세요(`@번호`는 적지 않아도 됩니다). 설치기가 `~/.claude/dna-kit.json`(키트 위치·원격 주소)도 함께 씁니다.
+2. **프로젝트 폴더 등록**: PC마다 폴더 위치가 다르므로 `~/.claude/dna-projects.json`에 `{ "프로젝트이름": "/그 PC의 경로" }`를 적습니다. 없으면 인계받을 때 Claude Code가 물어보고 저장합니다.
+3. **넘기기**: 작업하던 PC에서 `인계해` (받을 PC를 정하려면 `@2에 인계해`, 텔레그램은 `/handoff`). 푸시 안 한 커밋과 커밋하지 않은 변경까지 프로젝트 저장소의 `handoff/<시각>` 브랜치로 올라가고, 인계 기록(요약·남은 일·다음 할 일)은 dna-kit 저장소의 `handoffs` 브랜치에 남습니다. 이 PC의 작업 폴더는 그대로입니다.
+4. **받기**: 다른 PC에서 `인계받아` (텔레그램은 `@2 인계받아` 또는 `/take`). 받는 PC의 작업 트리에 변경이 있으면 거절됩니다.
+
+- **전달되는 것**: git으로 올라가는 것(푸시 안 한 커밋, 커밋하지 않은 변경, `orders/` 작업 파일), 작업의 파워 모드(작업 파일 `Power:` 줄).
+- **전달되지 않는 것**: `.gitignore`된 파일, 로컬 DB, 환경 설정·키. 받은 변경은 모두 unstaged로 복원됩니다(내용은 같고 staged 구분만 사라짐).
+- **텔레그램은 봇 하나를 공유**하고 보내는 메시지에 `[@1 노트북]`이 붙습니다. **여러 PC가 동시에 들을 수 있습니다.** 메시지 맨 앞에 `@2 `, `@집PC `(이름), `@all `을 붙이면 그 PC용이고, 주소가 없으면 듣는 모든 PC가 받습니다. 다른 PC 앞 메시지는 읽음 처리되지 않고 서버에 남아 그 PC가 가져가며, 약 6시간이 지나면 정리됩니다. 여러 PC가 질문에 답을 기다리고 있으면 질문 메시지에 텔레그램 **답장**으로 답하거나 `@번호 `를 붙이세요. 인계해도 보낸 PC가 듣기를 멈출 필요는 없습니다(외출 모드만 해제). 충돌(종료 코드 3)은 어떤 PC가 아직 옛 버전이라는 뜻이니 **모든 PC를 업데이트**(`git pull` 후 `node install.js`)하세요.
+- **자동 받기**: `@2에 인계해`처럼 받을 PC를 지정했고 그 PC가 외출 모드(`listen --watch-handoff`로 듣는 중)이면, 약 30초 안에 `인계받아`를 입력하지 않아도 자동으로 받아 이어 갑니다. 받을 PC를 지정하지 않은 인계는 자동으로 받지 않으니 `인계받아`를 입력하세요.
+- 인계 기록은 dna-kit 저장소에 올라가므로 비밀값·키·비밀번호를 적지 않습니다. 저장소를 공개로 바꾸지 마세요.
+- BotFather `/setcommands`에 `handoff`(인계해), `take`(인계받아)를 추가하면 텔레그램 명령 메뉴로 쓸 수 있습니다.
 
 ## 8. 사용 방법
 
@@ -209,6 +226,7 @@ dna-kit/
     CLAUDE.md            전역 지침 → ~/.claude/CLAUDE.md (블록 단위 설치)
     agents/reviewer.md   Sonnet 검수자 → ~/.claude/agents/
     tools/ask-telegram.js 텔레그램 도구 → ~/.claude/tools/
+    tools/dna-handoff.js  PC 간 작업 인계 도구 → ~/.claude/tools/
   antigravity/
     2단계_관리자.md       (선택) 안티그래비티 행동지침 → 프로젝트 .agent/rules/
   orders/                키트 자체의 작업 기록
