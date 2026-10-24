@@ -15,6 +15,10 @@ const hostPath = path.join(claudeDir, 'dna-host');
 const kitConfigPath = path.join(claudeDir, 'dna-kit.json');
 const indexDir = path.join(claudeDir, 'dna-handoffs');
 const INDEX_BRANCH = 'handoffs';
+const KEEP_DAYS = (() => {
+    const v = parseFloat(process.env.DNA_HANDOFF_KEEP_DAYS);
+    return v > 0 && isFinite(v) ? v : 7;
+})();
 
 class Fail extends Error {
     constructor(message, code) {
@@ -28,9 +32,10 @@ function printUsage() {
 
   create [--to @N] [--project-dir <dir>]   stdin JSON {power, orders, summary, pending, next, notes}
   list [--all]                             열린 인계 목록 (--all: 받은 것 포함)
-  take [<id>|latest] [--project-dir <dir>] 인계 받기
+  take [<id>|latest] [--again] [--project-dir <dir>] 인계 받기 (--again: 이미 받은 인계를 보관 기간 안에 다시 받기, <id> 필요)
   check                                    나에게 지정된 새 인계가 있는지 확인(자동 받기용)
 
+받은 인계의 원격 브랜치는 ${KEEP_DAYS}일(DNA_HANDOFF_KEEP_DAYS) 보관한 뒤 create/take 때 자동 정리됩니다.
 종료 코드: 0 정상, 1 오류, 4 열린 인계 없음`);
 }
 
@@ -87,12 +92,13 @@ function readHost() {
 // ---------- 인자 ----------
 
 function parseArgs(argv) {
-    const o = { _: [], to: null, projectDir: null, all: false };
+    const o = { _: [], to: null, projectDir: null, all: false, again: false };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--to') o.to = argv[++i];
         else if (a === '--project-dir') o.projectDir = argv[++i];
         else if (a === '--all') o.all = true;
+        else if (a === '--again') o.again = true;
         else o._.push(a);
     }
     return o;
@@ -208,6 +214,41 @@ function makeId(project) {
     return ts + '_' + safe;
 }
 
+// ---------- 보관 기간이 지난 인계 브랜치 정리 ----------
+
+function keepUntilIso(rec) {
+    if (!rec.taken_at) return null;
+    const t = Date.parse(rec.taken_at);
+    if (isNaN(t)) return null;
+    return new Date(t + KEEP_DAYS * 86400000).toISOString();
+}
+
+// 실패해도 명령을 실패시키지 않고 경고 문자열 배열만 돌려준다.
+function cleanupExpired(root) {
+    const warns = [];
+    try {
+        const origin = git(['remote', 'get-url', 'origin'], { cwd: root });
+        if (!origin.ok) return warns;
+        const ls = git(['ls-remote', '--heads', 'origin', 'handoff/*'], { cwd: root });
+        if (!ls.ok) return ['경고: 보관 기간 지난 인계 브랜치를 확인하지 못했습니다 (' + ls.err + ')'];
+        const branches = ls.out.split('\n').map((l) => (l.split(/\s+/)[1] || '').replace(/^refs\/heads\//, '')).filter((b) => b.startsWith('handoff/'));
+        if (!branches.length) return warns;
+        const recs = readRecords();
+        const now = Date.now();
+        for (const b of branches) {
+            const rec = recs.find((r) => r.branch === b && normalizeUrl(r.remote) === normalizeUrl(origin.out));
+            if (!rec || rec.status !== 'taken') continue;
+            const ku = keepUntilIso(rec);
+            if (!ku || Date.parse(ku) > now) continue;
+            const del = git(['push', '-q', 'origin', '--delete', b], { cwd: root });
+            if (!del.ok) warns.push('경고: 원격 ' + b + ' 정리 실패 (' + del.err + ')');
+        }
+    } catch (e) {
+        warns.push('경고: 인계 브랜치 정리 중 오류 (' + e.message + ')');
+    }
+    return warns;
+}
+
 // ---------- create ----------
 
 function cmdCreate(o) {
@@ -287,6 +328,7 @@ function cmdCreate(o) {
         git(['push', '-q', 'origin', '--delete', branch], { cwd: root });
         throw e;
     }
+    for (const w of cleanupExpired(root)) console.error(w);
     console.log(JSON.stringify(rec, null, 2));
 }
 
@@ -301,7 +343,11 @@ function cmdList(o) {
     syncIndex();
     let recs = readRecords();
     if (!o.all) recs = recs.filter((r) => r.status === 'open');
-    const out = recs.map((r) => Object.assign({ mine: host ? !!addressedToMe(r, host) : null }, r));
+    const out = recs.map((r) => {
+        const x = Object.assign({ mine: host ? !!addressedToMe(r, host) : null }, r);
+        if (r.status === 'taken') x.keep_until = keepUntilIso(r);
+        return x;
+    });
     console.log(JSON.stringify(out, null, 2));
 }
 
@@ -310,8 +356,9 @@ function cmdList(o) {
 function cmdTake(o) {
     const host = readHost();
     const want = o._[1] || 'latest';
+    if (o.again && want === 'latest') throw new Fail('--again은 인계 id와 함께만 쓸 수 있습니다 (take <id> --again). list --all로 id를 확인하세요.');
     syncIndex();
-    const recs = readRecords().filter((r) => r.status === 'open');
+    const recs = readRecords().filter((r) => r.status === 'open' || (o.again && r.status === 'taken'));
     let rec;
     if (want === 'latest') rec = recs.find((r) => !host ? true : addressedToMe(r, host));
     else rec = recs.find((r) => r.id === want);
@@ -336,6 +383,13 @@ function cmdTake(o) {
     const origin = git(['remote', 'get-url', 'origin'], { cwd: root });
     if (!origin.ok || normalizeUrl(origin.out) !== normalizeUrl(rec.remote)) {
         return fail('다른 저장소입니다. 이 인계는 ' + rec.project + ' 저장소(' + rec.remote + ')의 폴더에서 받아야 합니다. 현재 폴더: ' + root + ' (origin: ' + (origin.out || '없음') + ')');
+    }
+
+    if (rec.status === 'taken') {
+        const ex = git(['ls-remote', '--heads', 'origin', rec.branch], { cwd: root });
+        if (!ex.ok) return fail('원격 브랜치를 확인하지 못했습니다: ' + ex.err);
+        if (!ex.out) return fail('다시 받을 수 없습니다: 원격 ' + rec.branch + ' 브랜치가 없습니다. 보관 기간(' + KEEP_DAYS + '일)이 지나 정리된 것입니다.');
+        steps.push('원격 ' + rec.branch + ' 존재 확인');
     }
 
     const f = git(['fetch', '-q', 'origin'], { cwd: root });
@@ -378,19 +432,24 @@ function cmdTake(o) {
         steps.push('git cherry-pick --no-commit ' + ref + ' && git reset (미커밋 변경으로 복원)');
     }
 
+    const again = rec.status === 'taken';
+    if (again) {
+        if (!Array.isArray(rec.history)) rec.history = [];
+        rec.history.push({ taken_by: rec.taken_by, taken_at: rec.taken_at });
+    }
     rec.status = 'taken';
     rec.taken_by = host ? host.id : null;
     rec.taken_at = new Date().toISOString();
     try {
-        commitAndPushRecord(rec, '인계 받음: ' + rec.id);
+        commitAndPushRecord(rec, (again ? '인계 다시 받음: ' : '인계 받음: ') + rec.id);
     } catch (e) {
         return fail(e.message);
     }
     steps.push('인계 기록을 taken으로 표시하고 목록 저장소에 올림');
 
-    const del = git(['push', '-q', 'origin', '--delete', rec.branch], { cwd: root });
-    if (!del.ok) steps.push('경고: 원격 ' + rec.branch + ' 삭제 실패 (' + del.err + ')');
-    else steps.push('원격 ' + rec.branch + ' 삭제');
+    if (again) steps.push('경고: 복원된 상태는 인계했던 시점의 것입니다 (그 뒤 다른 PC에서 한 작업은 포함되지 않습니다)');
+    steps.push('원격 ' + rec.branch + ' 보관 (' + keepUntilIso(rec).slice(0, 10) + '까지 다시 받기 가능)');
+    for (const w of cleanupExpired(root)) steps.push(w);
 
     console.log(JSON.stringify({ record: rec, steps }, null, 2));
 }
