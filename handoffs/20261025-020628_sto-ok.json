@@ -1,0 +1,24 @@
+{
+  "id": "20261025-020628_sto-ok",
+  "created_at": "2026-10-24T17:06:30.591Z",
+  "from": "@1",
+  "from_label": "옥북에어",
+  "to": "@3",
+  "project": "sto-ok",
+  "remote": "https://github.com/oktoya/sto-ok.git",
+  "base_branch": "main",
+  "head": "5ba85e16c6fa6158f519aa938a436b1f0fd12281",
+  "branch": "handoff/20261025-020628_sto-ok",
+  "wip": true,
+  "power": "mid",
+  "orders": [
+    "20261025-0205_스테이션_오프라인입력"
+  ],
+  "summary": "스테이션 오프라인 입력 기능 설계 완료(입고·사용만, 변화량 대기열, 오프라인 전용 PIN, 서버 무결성 검사·보류 기록). 설계는 작업 파일 ## 설계 섹션에 있음.",
+  "pending": "사용자에게 설계안 확인을 아직 받지 않음. Order 1(서버)은 아직 작성 전.",
+  "next": "설계안을 사용자에게 요약해 보여 주고 확인받은 뒤, ## Order 1(서버: users.offline_pin, offline-pack, offline-sync, offline_records, 입출고 공통 함수 분리)을 영어로 작성해 coder에 위임하고 reviewer로 검수.",
+  "notes": "참고: 서버 입출고는 routes/transactions.js POST /, 백업은 server.js runBackup(), 브라우저 bcryptjs는 node_modules/bcryptjs/dist/bcrypt.min.js. 서버는 http만 지원(서비스 워커는 HTTPS 배포에서만 동작). 선별 서버는 종료됨.",
+  "status": "open",
+  "taken_by": null,
+  "taken_at": null
+}
