@@ -1,0 +1,24 @@
+{
+  "id": "20261025-124521_STO-OK_",
+  "created_at": "2026-10-25T03:45:24.857Z",
+  "from": "@3",
+  "from_label": "GP",
+  "to": "@1",
+  "project": "STO-OK!",
+  "remote": "https://github.com/oktoya/sto-ok.git",
+  "base_branch": "main",
+  "head": "5ba85e16c6fa6158f519aa938a436b1f0fd12281",
+  "branch": "handoff/20261025-124521_STO-OK_",
+  "wip": true,
+  "power": "mid",
+  "orders": [
+    "20261025-0205_스테이션_오프라인입력"
+  ],
+  "summary": "스테이션 오프라인 입력: Order 1(서버)·2(오프라인 화면)·3(5초 서버 확인, 내 정보 PIN 칸) 구현·검수 PASS. Order 4(PIN 칸 단순화: 현재 비밀번호 없이 새 PIN 두 번 입력, 내 정보 아래 저장 버튼 하나로) coder 구현 완료, 검수 전. 전부 미커밋.",
+  "pending": "Order 4 reviewer 검수(## Review 4) 필요. 사용자가 실기 확인 후 커밋 여부를 정하기로 함(아직 커밋하지 말 것).",
+  "next": "Order 4를 reviewer로 검수하고 결과를 사용자에게 보고. 사용자 실기 확인을 기다린 뒤 커밋. 그다음 Order 5(관리자 보류 기록 화면·서비스 워커), Order 6(설명서·CHANGELOG·캡처)을 작성해 진행.",
+  "notes": "테스트는 격리 임시 폴더 서버 + 헤드리스 Edge(CDP, 스크립트는 scratchpad)로 해 왔음. 스테이션 세션은 기존 설계상 내 정보를 열 수 없어 PIN은 일반 세션에서만 설정 가능. 리뷰 참고(미해결): 탭 최소화 시 감지 지연, 서버가 깜빡이면 새로고침 반복 가능, 실사 창(z-index 9999)이 오프라인 화면 위에 남을 수 있음, 로그인 화면 기존 코드에서 \"id\" 읽기 예외 1건(원인 미확인).",
+  "status": "open",
+  "taken_by": null,
+  "taken_at": null
+}
