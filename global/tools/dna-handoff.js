@@ -34,9 +34,10 @@ function printUsage() {
   list [--all]                             열린 인계 목록 (--all: 받은 것 포함)
   take [<id>|latest] [--again] [--project-dir <dir>] 인계 받기 (--again: 이미 받은 인계를 보관 기간 안에 다시 받기, <id> 필요)
   check                                    나에게 지정된 새 인계가 있는지 확인(자동 받기용)
+  find-dir <id|latest> | --remote <url>    저장소 주소로 이 PC의 프로젝트 폴더 찾기 (dna-projects.json 기준)
 
 받은 인계의 원격 브랜치는 ${KEEP_DAYS}일(DNA_HANDOFF_KEEP_DAYS) 보관한 뒤 create/take 때 자동 정리됩니다.
-종료 코드: 0 정상, 1 오류, 4 열린 인계 없음`);
+종료 코드: 0 정상, 1 오류, 4 열린 인계 없음(find-dir: 일치하는 폴더 없음)`);
 }
 
 // ---------- git 도우미 (셸 문자열 없이 spawnSync) ----------
@@ -99,6 +100,7 @@ function parseArgs(argv) {
         else if (a === '--project-dir') o.projectDir = argv[++i];
         else if (a === '--all') o.all = true;
         else if (a === '--again') o.again = true;
+        else if (a === '--remote') o.remote = argv[++i];
         else o._.push(a);
     }
     return o;
@@ -497,6 +499,73 @@ function cmdCheck() {
     console.log(JSON.stringify(rec, null, 2));
 }
 
+// ---------- find-dir ----------
+
+// 인계 기록의 remote(또는 --remote)와 origin이 같은 이 PC의 프로젝트 폴더를 찾는다.
+function cmdFindDir(o) {
+    let remote = o.remote;
+    if (remote !== undefined && remote !== null) {
+        if (!String(remote).trim()) throw new Fail('--remote 값이 비어 있습니다.');
+    } else {
+        const want = o._[1];
+        if (!want) throw new Fail('인계 id, latest 또는 --remote <url>이 필요합니다.');
+        const host = readHost();
+        syncIndex();
+        const recs = readRecords();
+        let rec;
+        if (want === 'latest') {
+            rec = recs.filter((r) => r.status === 'open').find((r) => !host ? true : addressedToMe(r, host));
+            if (!rec) {
+                console.error('받을 수 있는 열린 인계가 없습니다.');
+                process.exit(4);
+            }
+        } else {
+            rec = recs.find((r) => r.id === want);
+            if (!rec) throw new Fail('인계 기록을 찾을 수 없습니다: ' + want);
+        }
+        remote = rec.remote;
+    }
+    const target = normalizeUrl(remote);
+
+    let map = {};
+    try {
+        const j = JSON.parse(fs.readFileSync(path.join(claudeDir, 'dna-projects.json'), 'utf8'));
+        if (j && typeof j === 'object' && !Array.isArray(j)) map = j;
+    } catch (e) { /* 없거나 깨진 파일은 빈 목록 */ }
+
+    const matches = [];
+    const seen = new Set();
+    const originOf = (dir) => {
+        const r = git(['remote', 'get-url', 'origin'], { cwd: dir });
+        return r.ok ? r.out : null;
+    };
+    for (const key of Object.keys(map)) {
+        const dir = map[key];
+        if (typeof dir !== 'string' || !dir || !fs.existsSync(dir)) continue;
+        const abs = path.resolve(dir);
+        if (seen.has(abs)) continue;
+        const u = originOf(abs);
+        if (u && normalizeUrl(u) === target) {
+            seen.add(abs);
+            matches.push({ dir: abs, key });
+        }
+    }
+    if (!matches.length) {
+        try {
+            const root = projectRoot();
+            const u = originOf(root);
+            if (u && normalizeUrl(u) === target) matches.push({ dir: root, key: null });
+        } catch (e) { /* 현재 폴더가 저장소가 아님 */ }
+    }
+    if (!matches.length) {
+        console.log(JSON.stringify({ dir: null, remote }));
+        process.exit(4);
+    }
+    const out = { dir: matches[0].dir, key: matches[0].key, remote };
+    if (matches.length > 1) out.others = matches.slice(1).map((m) => m.dir);
+    console.log(JSON.stringify(out));
+}
+
 // ---------- main ----------
 
 function main() {
@@ -507,6 +576,7 @@ function main() {
         else if (cmd === 'list') cmdList(o);
         else if (cmd === 'take') cmdTake(o);
         else if (cmd === 'check') cmdCheck();
+        else if (cmd === 'find-dir') cmdFindDir(o);
         else {
             printUsage();
             process.exit(cmd ? 1 : 0);
