@@ -30,7 +30,8 @@ class Fail extends Error {
 function printUsage() {
     console.log(`사용법: node dna-handoff.js <명령> [옵션]
 
-  create [--to @N] [--project-dir <dir>]   stdin JSON {power, orders, summary, pending, next, notes}
+  create [--to @N] [--keep] [--project-dir <dir>]   stdin JSON {power, orders, summary, pending, next, notes}
+                                           (올린 변경은 이 PC에서 git stash로 보관해 폴더를 깨끗이 함. --keep: 폴더에 그대로 둠)
   list [--all]                             열린 인계 목록 (--all: 받은 것 포함)
   take [<id>|latest] [--again] [--project-dir <dir>] 인계 받기 (--again: 이미 받은 인계를 보관 기간 안에 다시 받기, <id> 필요)
   check                                    나에게 지정된 새 인계가 있는지 확인(자동 받기용)
@@ -93,13 +94,14 @@ function readHost() {
 // ---------- 인자 ----------
 
 function parseArgs(argv) {
-    const o = { _: [], to: null, projectDir: null, all: false, again: false };
+    const o = { _: [], to: null, projectDir: null, all: false, again: false, keep: false };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
         if (a === '--to') o.to = argv[++i];
         else if (a === '--project-dir') o.projectDir = argv[++i];
         else if (a === '--all') o.all = true;
         else if (a === '--again') o.again = true;
+        else if (a === '--keep') o.keep = true;
         else if (a === '--remote') o.remote = argv[++i];
         else o._.push(a);
     }
@@ -330,8 +332,28 @@ function cmdCreate(o) {
         git(['push', '-q', 'origin', '--delete', branch], { cwd: root });
         throw e;
     }
+
+    // 인계 기록까지 올라간 뒤, 보낸 PC의 변경을 stash로 보관해 작업 폴더를 깨끗하게 한다(출력 전용 정보).
+    let senderTree;
+    if (!wip) senderTree = { stashed: false, reason: 'no changes' };
+    else if (o.keep) senderTree = { stashed: false, reason: 'keep' };
+    else {
+        const message = 'handoff/' + id + ' 보낸 변경 (원격 인계 브랜치에 올림)';
+        const st = git(['stash', 'push', '-u', '-m', message], { cwd: root });
+        if (!st.ok) {
+            senderTree = { stashed: false, reason: st.err || 'git stash 실패' };
+            console.error('경고: 인계는 완료됐지만 이 PC의 변경을 git stash로 보관하지 못했습니다: ' + (st.err || 'git stash 실패'));
+        } else if (/No local changes to save/i.test(st.out)) {
+            senderTree = { stashed: false, reason: 'no changes' };
+        } else {
+            senderTree = { stashed: true, ref: 'stash@{0}', message };
+            const left = git(['status', '--porcelain'], { cwd: root });
+            if (left.ok && left.out) console.error('경고: git stash 뒤에도 작업 폴더에 변경이 남아 있습니다. git status로 확인하세요.');
+        }
+    }
+
     for (const w of cleanupExpired(root)) console.error(w);
-    console.log(JSON.stringify(rec, null, 2));
+    console.log(JSON.stringify(Object.assign({}, rec, { sender_tree: senderTree }), null, 2));
 }
 
 // ---------- list ----------

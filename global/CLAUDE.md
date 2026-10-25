@@ -74,7 +74,7 @@
 - **`인계해`** (채팅 또는 텔레그램, `/handoff`; `@2에게 인계해` / `인계해 @2`처럼 대상 PC를 말하면 `create --to @2`):
   1. 실행 중인 서브에이전트가 있으면 끝나기를 기다린다. 기다릴 수 없으면 `pending`에 "진행 중 — 결과 확인 필요"로 적는다.
   2. 작업 파일의 현재 상태(Review 기록 등)를 파일에 써 둔다.
-  3. **프로젝트 폴더에서** `node ~/.claude/tools/dna-handoff.js create [--to @N]`을 실행한다. stdin은 JSON `{power, orders, summary, pending, next, notes}`(한국어; `orders`는 작업 파일 ID 배열)이고 `power`는 그 작업의 Power(`full|mid|low`)다. 커밋하지 않은 변경까지 프로젝트 저장소의 `handoff/<시각>` 브랜치로 올라가고 기록은 dna-kit 저장소의 `handoffs` 브랜치에 남는다. 실행한 PC의 작업 폴더와 브랜치는 그대로다.
+  3. **프로젝트 폴더에서** `node ~/.claude/tools/dna-handoff.js create [--to @N]`을 실행한다. stdin은 JSON `{power, orders, summary, pending, next, notes}`(한국어; `orders`는 작업 파일 ID 배열)이고 `power`는 그 작업의 Power(`full|mid|low`)다. 커밋하지 않은 변경까지 프로젝트 저장소의 `handoff/<시각>` 브랜치로 올라가고 기록은 dna-kit 저장소의 `handoffs` 브랜치에 남는다. 실행한 PC의 브랜치는 그대로이고, 올린 커밋하지 않은 변경은 `git stash`(메시지 `handoff/<id> 보낸 변경 …`)에 보관되어 작업 폴더가 깨끗해지므로 나중에 pull이 막히지 않는다(`--keep`을 주면 변경이 폴더에 그대로 남는다). 나중에 보낸 PC에서 이어서 작업하려면 `git stash list`로 찾아 `git stash pop`으로 되살리고, 다른 PC에서 이미 커밋했다면 stash는 버려도 된다. 출력 JSON의 `sender_tree`(`stashed`, `reason`) 결과를 채팅 보고에 함께 알린다.
   4. 텔레그램을 쓰고 있으면 `📦 인계: <프로젝트> → @N (중 모드) — <한 줄 요약> — 이 PC(@N)는 대기 중 (주소 붙은 메시지만 받음)`을 `send`로 보낸다(마지막 `@N`은 `whoami`로 확인한 이 PC의 실제 번호).
   5. 이 PC를 **"인계 후 대기" 상태의 외출 모드**로 전환한다: `listen --resume --timeout 0`을 백그라운드로 켜 두고(자동 받기는 계속 켜져 있다) 결과는 채팅으로 보고한다. 이 상태에서는:
      - 이 PC 앞으로 온 메시지(`listen` 결과의 `to`가 이 PC의 번호·이름·`all`)와 이 PC 앞으로 지정된 인계만 처리한다. 주소 없는 메시지는 작업을 받은 PC의 몫이므로 처리하거나 답하지 않고 `listen --resume --timeout 0`만 다시 켠다.
