@@ -51,6 +51,9 @@
 - `listen --timeout <초>` — 사용자의 다음 메시지를 기다려 `{"text":"..."}` 출력. 시간 초과면 종료 코드 2. `listen`/`ask` 출력에 사진 메시지면 `"photo":"<경로>"`가 포함될 수 있다 — 답하기 전에 Read 도구로 그 이미지 파일을 읽는다
 - `--resume` — `listen`/`ask`에 붙이면 마지막으로 처리한 위치(`~/.claude/telegram-state.json`) 다음부터 받아 그 사이에 온 메시지를 놓치지 않는다. 수정한 메시지는 출력에 `"edited":true`가 붙는다
 - `send` — stdin 텍스트를 그대로 전송
+- `photo` — stdin으로 `{"caption":"...","files":["C:/a.jpg","C:/b.png"]}` (1~10장, jpg/png; 1장이면 sendPhoto, 2장 이상이면 앨범, 캡션은 첫 장에 PC 표시와 함께 붙고 최대 1024자) → `{"ok":true,"message_ids":[...]}`
+- `listen`/`ask` 출력에 사용자가 특정 메시지에 답장한 경우 `"reply_to":{"message_id","text","photo","from_bot"}`가 포함될 수 있다. 내가 보낸 여러 항목(예: 번호 캡션이 붙은 사진들) 중 하나에 단 답장이면 `reply_to.text`로 어느 항목에 대한 지시인지 판단한다. 다른 PC의 `[@N 라벨]` 메시지에 단 답장은 그 PC 몫이라 이 PC는 받지 않는다.
+- `ask` 대기 중 이 PC가 앞서 보낸 메시지·사진에 단 답장은 `reply_to`가 붙은 자유 입력으로 돌아오므로, 질문에 대한 답인지 앞선 항목에 대한 지시인지 `reply_to`를 확인해 구분한다.
 - `whoami` — 이 PC의 호스트 표시를 `{"host":"@1","label":"노트북"}`으로 출력 (`~/.claude/dna-host`가 없으면 `{"host":null}`)
 - `whoami`는 `~/.claude/dna-hosts.json`(이름→번호)이 있으면 `names`도 출력한다.
 - 종료 코드: 2 = 시간 초과, 3 = 어떤 PC가 아직 옛 버전 dna-kit(롱폴링)이라 60초 넘게 충돌(`{"conflict":true}`) — 그 PC의 dna-kit를 업데이트하게 알린다

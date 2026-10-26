@@ -90,6 +90,36 @@ function isForeign(to) {
     return !!(host && to && to !== '@all' && to !== host.id);
 }
 
+// 답장 대상 정보: 받은 메시지가 reply_to_message를 가지면 { message_id, text?, photo, from_bot }, 아니면 null
+function replyInfo(m) {
+    const rt = m && m.reply_to_message;
+    if (!rt) return null;
+    const out = { message_id: rt.message_id };
+    const t = (rt.text || rt.caption || '').trim().slice(0, 300);
+    if (t) out.text = t;
+    out.photo = Array.isArray(rt.photo) && rt.photo.length > 0;
+    out.from_bot = !!(rt.from && rt.from.is_bot);
+    return out;
+}
+
+// 봇 메시지 맨 앞의 PC 표시 "[@N 라벨]" 에서 "@N"을 읽는다. 없으면 null
+function hostTagOf(text) {
+    const mt = /^\[(@\d{1,2})\s/.exec((text || '').trim());
+    return mt ? mt[1] : null;
+}
+
+// 주소 없는 메시지가 PC 표시가 붙은 봇 메시지에 대한 답장이면 그 PC 앞으로 본다.
+// 반환: { skip, to } (skip=true면 다른 PC 몫). hostObj는 이 PC({id}) 또는 null
+function routeReply(m, addr, hostObj) {
+    if (addr.to || !hostObj) return { skip: false, to: addr.to };
+    const rt = m && m.reply_to_message;
+    if (!rt || !(rt.from && rt.from.is_bot)) return { skip: false, to: addr.to };
+    const tag = hostTagOf(rt.text || rt.caption || '');
+    if (!tag) return { skip: false, to: addr.to };
+    if (tag !== hostObj.id) return { skip: true, to: tag };
+    return { skip: false, to: tag };
+}
+
 // 저장된 위치. 예전 형식 {offset:N}은 seen = N-1 로 읽는다
 function readState() {
     try {
@@ -420,15 +450,21 @@ async function cmdAsk() {
             const addr = parseAddress(messageText(m));
             const rt = m.reply_to_message;
             let forMe = false;
+            const route = routeReply(m, addr, host);
+            let tagged = false;
             if (rt && myMsgIds.has(rt.message_id)) forMe = true;
+            else if (rt && host && !addr.to && route.to === host.id) { forMe = true; tagged = true; }
             else if (rt && rt.from && rt.from.is_bot) continue; // 다른 봇 메시지(다른 PC의 질문)에 대한 답장
             if (!forMe && isForeign(addr.to)) continue;
             const text = addr.text;
-            if (m.photo || awaitingFree) {
+            const ri = replyInfo(m);
+            if (m.photo || awaitingFree || tagged) {
                 const photo = await downloadPhoto(config.token, m);
                 const out = { choice: 0, text: text };
                 if (photo) out.photo = photo;
                 if (addr.to) out.to = addr.to;
+                else if (tagged) out.to = route.to;
+                if (ri) out.reply_to = ri;
                 if (u.edited_message) out.edited = true;
                 await say('✅ 입력 내용으로 진행합니다.');
                 console.log(JSON.stringify(out));
@@ -440,6 +476,7 @@ async function cmdAsk() {
                     await say(`✅ ${num}번으로 진행합니다.`);
                     const out = { choice: num, text: options[num - 1] };
                     if (addr.to) out.to = addr.to;
+                    if (ri) out.reply_to = ri;
                     if (u.edited_message) out.edited = true;
                     console.log(JSON.stringify(out));
                     await exitOk(config.token);
@@ -454,6 +491,7 @@ async function cmdAsk() {
                 await say('✅ 입력 내용으로 진행합니다.');
                 const out = { choice: 0, text: text };
                 if (addr.to) out.to = addr.to;
+                if (ri) out.reply_to = ri;
                 if (u.edited_message) out.edited = true;
                 console.log(JSON.stringify(out));
                 await exitOk(config.token);
@@ -518,11 +556,15 @@ async function cmdListen() {
             if (String(m.chat.id) !== String(config.chatId)) continue;
             if (isTooOld(m)) continue;
             const addr = parseAddress(messageText(m));
-            if (isForeign(addr.to)) continue;
+            const route = routeReply(m, addr, host);
+            if (route.skip) continue;
+            if (isForeign(route.to)) continue;
             const photo = await downloadPhoto(config.token, m);
             const out = { text: addr.text };
             if (photo) out.photo = photo;
-            if (addr.to) out.to = addr.to;
+            if (route.to) out.to = route.to;
+            const ri = replyInfo(m);
+            if (ri) out.reply_to = ri;
             if (u.edited_message) out.edited = true;
             console.log(JSON.stringify(out));
             await exitOk(config.token);
@@ -545,6 +587,94 @@ async function cmdSend() {
     process.exit(0);
 }
 
+// photo 명령: 파일 목록을 검증한다. 반환: 오류 문자열 또는 null
+function checkPhotoFiles(files) {
+    if (!Array.isArray(files) || files.length === 0) return 'files 배열이 필요합니다';
+    if (files.length > 10) return '사진은 최대 10장까지 보낼 수 있습니다';
+    for (const f of files) {
+        if (typeof f !== 'string' || !/\.(jpe?g|png|webp)$/i.test(f)) return `지원하지 않는 파일 형식(jpg/png): ${f}`;
+        if (!fs.existsSync(f)) return `파일이 없습니다: ${f}`;
+    }
+    return null;
+}
+
+// 앨범 캡션: 모든 장에 PC 표시와 순번을 붙인다. 첫 장은 전체 캡션(첫 줄 뒤에 (1/n)), 나머지는 첫 줄만
+function albumCaptions(caption, n, tagFn) {
+    const lines = String(caption || '').split(/\r?\n/);
+    const first = lines[0];
+    const out = [];
+    for (let k = 1; k <= n; k++) {
+        if (k === 1) {
+            lines[0] = (first + ` (1/${n})`).trim();
+            out.push(tagFn(lines.join("\n")).slice(0, 1024));
+        } else {
+            out.push(tagFn((first.slice(0, 200) + ` (${k}/${n})`).trim()).slice(0, 1024));
+        }
+    }
+    return out;
+}
+
+const MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
+
+// multipart 업로드. 오류에 URL(토큰)이 들어가지 않도록 메시지를 직접 만든다
+async function uploadApi(method, form, token) {
+    let res;
+    try {
+        res = await fetch(`${apiBase}/bot${token}/${method}`, { method: 'POST', body: form });
+    } catch {
+        throw new Error(`API ${method} 연결 실패`);
+    }
+    let data;
+    try { data = await res.json(); } catch { throw new Error(`API ${method} 응답을 읽을 수 없습니다`); }
+    if (!data.ok) throw new Error(data.description || 'API error');
+    return data.result;
+}
+
+function fileBlob(f) {
+    return new Blob([fs.readFileSync(f)], { type: MIME[path.extname(f).toLowerCase()] || 'application/octet-stream' });
+}
+
+async function cmdPhoto() {
+    const config = readConfig();
+    if (!config) {
+        console.error(`설정이 없습니다. 먼저 실행: node "${path.resolve(__filename)}" setup`);
+        process.exit(1);
+    }
+    let input;
+    try {
+        input = JSON.parse(await readStdin());
+    } catch {
+        console.error('잘못된 JSON 입력');
+        process.exit(1);
+    }
+    const err = checkPhotoFiles(input.files);
+    if (err) {
+        console.error(err);
+        process.exit(1);
+    }
+    const files = input.files;
+    const caption = tagText(String(input.caption || '')).slice(0, 1024);
+    const form = new FormData();
+    form.append('chat_id', String(config.chatId));
+    let result;
+    if (files.length === 1) {
+        form.append('caption', caption);
+        form.append('photo', fileBlob(files[0]), path.basename(files[0]));
+        result = [await uploadApi('sendPhoto', form, config.token)];
+    } else {
+        const caps = albumCaptions(String(input.caption || ''), files.length, tagText);
+        const media = files.map((f, i) => {
+            const item = { type: 'photo', media: `attach://file${i}`, caption: caps[i] };
+            form.append(`file${i}`, fileBlob(f), path.basename(f));
+            return item;
+        });
+        form.append('media', JSON.stringify(media));
+        result = await uploadApi('sendMediaGroup', form, config.token);
+    }
+    console.log(JSON.stringify({ ok: true, message_ids: result.map(r => r.message_id) }));
+    process.exit(0);
+}
+
 function cmdWhoami() {
     const out = host ? { host: host.id, label: host.label } : { host: null };
     const names = readNameMap();
@@ -560,7 +690,9 @@ function printUsage() {
   node ask-telegram.js listen [--timeout <sec>] [--resume] [--no-watch-handoff]
                                                    (이 PC에 이름이 있으면 인계 자동 확인이 기본; --watch-handoff는 기본값이라 생략 가능)
   node ask-telegram.js send                       (text on stdin)
+  node ask-telegram.js photo                      (JSON on stdin: {"caption":"..","files":["a.jpg","b.png"]}, 1~10장, jpg/png)
   node ask-telegram.js whoami                     (이 PC의 ~/.claude/dna-host 표시)
+listen/ask 출력에는 답장한 메시지가 있으면 reply_to({message_id,text,photo,from_bot})가 붙을 수 있다
 종료 코드: 0 정상, 1 오류, 2 시간 초과, 3 옛 버전(롱폴링) PC와 60초 넘게 충돌({"conflict":true}) — 그 PC의 dna-kit를 업데이트`);
 }
 
@@ -574,6 +706,7 @@ async function main() {
             case 'ask': await cmdAsk(); break;
             case 'listen': await cmdListen(); break;
             case 'send': await cmdSend(); break;
+            case 'photo': await cmdPhoto(); break;
             case 'whoami': cmdWhoami(); break;
             default: printUsage(); process.exit(1);
         }
@@ -583,4 +716,5 @@ async function main() {
     }
 }
 
-main();
+if (require.main === module) main();
+else module.exports = { replyInfo, hostTagOf, routeReply, checkPhotoFiles, albumCaptions };
