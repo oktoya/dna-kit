@@ -458,9 +458,9 @@ async function cmdAsk() {
             if (!forMe && isForeign(addr.to)) continue;
             const text = addr.text;
             const ri = replyInfo(m);
-            if (m.photo || awaitingFree || tagged) {
-                const photo = await downloadPhoto(config.token, m);
-                const out = { choice: 0, text: text };
+            // 자유 입력 출력 헬퍼
+            const sendFreeInput = async (freeText, photo) => {
+                const out = { choice: 0, text: freeText };
                 if (photo) out.photo = photo;
                 if (addr.to) out.to = addr.to;
                 else if (tagged) out.to = route.to;
@@ -469,8 +469,23 @@ async function cmdAsk() {
                 await say('✅ 입력 내용으로 진행합니다.');
                 console.log(JSON.stringify(out));
                 await exitOk(config.token);
+            };
+
+            if (m.photo || awaitingFree || tagged) {
+                const photo = await downloadPhoto(config.token, m);
+                await sendFreeInput(text, photo);
             }
             if (options.length > 0) {
+                // 0 뒤에 텍스트가 오는 경우: "0 내용" 또는 "0\n내용"
+                const m0 = /^0\s+([\s\S]+)$/.exec(text);
+                if (m0) {
+                    const freeText = m0[1].trim();
+                    if (freeText) {
+                        const photo = m.photo ? await downloadPhoto(config.token, m) : null;
+                        await sendFreeInput(freeText, photo);
+                    }
+                    // freeText가 비어있으면 아래 bare 0 로직으로 넘어감
+                }
                 const num = /^\d+$/.test(text) ? parseInt(text, 10) : -1;
                 if (num >= 1 && num <= options.length) {
                     await say(`✅ ${num}번으로 진행합니다.`);
@@ -485,6 +500,11 @@ async function cmdAsk() {
                     awaitingFree = true;
                     await say('✏️ 내용을 입력해 주세요.');
                     continue;
+                }
+                // 숫자가 아닌 텍스트 → 즉시 자유 입력으로 처리
+                if (num === -1) {
+                    const photo = m.photo ? await downloadPhoto(config.token, m) : null;
+                    await sendFreeInput(text, photo);
                 }
                 await say(`번호(0~${options.length})로 다시 보내주세요.`);
             } else {
